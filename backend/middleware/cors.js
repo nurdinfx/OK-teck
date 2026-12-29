@@ -26,6 +26,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
     'https://hudi-soft-hm-gargaar.vercel.app',
     'https://daryeel-hms-com.vercel.app',
     'https://ok-teck.onrender.com',
+    'https://ok-teck-pos-backend.onrender.com',
     'https://hudi-soft-com.onrender.com',
     'https://hudi-hospital.onrender.com',
     // Development

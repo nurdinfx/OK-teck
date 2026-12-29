@@ -6,30 +6,30 @@
 // FORCE PRODUCTION
 // Dynamic detection of environment
 // PRIMARY CONFIGURATION
-let PRODUCTION_URL = import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_BASE_URL || 'https://hudi-pos-online-aetz.onrender.com';
+let PRODUCTION_URL = import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_BASE_URL || 'https://ok-teck-pos-backend.onrender.com';
 const LOCAL_URL = 'http://localhost:5000';
 
 // Sanitize production URL
 PRODUCTION_URL = PRODUCTION_URL.trim().replace(/\/+$/, '');
 
 // If PRODUCTION_URL points to the old Render backend or frontend static host,
-// force it to connect to the actual active Render backend service.
+// force it to connect to the actual active OK TECH Render backend service.
 if (PRODUCTION_URL.includes('hudi-soft-com-online-pos') ||
-    PRODUCTION_URL === 'https://hudi-pos-online.onrender.com' || 
+    PRODUCTION_URL.includes('hudi-pos-online') ||
     (typeof window !== 'undefined' && window.location.hostname === 'hudi-pos-online.onrender.com')) {
-  PRODUCTION_URL = 'https://hudi-pos-online-aetz.onrender.com';
+  PRODUCTION_URL = 'https://ok-teck-pos-backend.onrender.com';
 }
 
 const BASE_URL = import.meta.env.PROD ? PRODUCTION_URL : LOCAL_URL;
 
 let configuredApiUrl = import.meta.env.VITE_API_URL || `${BASE_URL}/api/v1`;
-if (configuredApiUrl.includes('hudi-soft-com-online-pos')) {
-  configuredApiUrl = 'https://hudi-pos-online-aetz.onrender.com/api/v1';
+if (configuredApiUrl.includes('hudi-soft-com-online-pos') || configuredApiUrl.includes('hudi-pos-online')) {
+  configuredApiUrl = 'https://ok-teck-pos-backend.onrender.com/api/v1';
 }
 
 let configuredSocketUrl = import.meta.env.VITE_SOCKET_URL || BASE_URL;
-if (configuredSocketUrl.includes('hudi-soft-com-online-pos')) {
-  configuredSocketUrl = 'https://hudi-pos-online-aetz.onrender.com';
+if (configuredSocketUrl.includes('hudi-soft-com-online-pos') || configuredSocketUrl.includes('hudi-pos-online')) {
+  configuredSocketUrl = 'https://ok-teck-pos-backend.onrender.com';
 }
 
 export const API_CONFIG = {

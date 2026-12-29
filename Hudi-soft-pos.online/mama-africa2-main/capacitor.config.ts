@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   androidScheme: 'https',
   server: {
-    allowNavigation: ['hudi-pos-online-aetz.onrender.com', 'hudi-soft-com-online-pos.onrender.com', '*.onrender.com']
+    allowNavigation: ['ok-teck-pos-backend.onrender.com', 'ok-teck.onrender.com', '*.onrender.com']
   }
 };
 
