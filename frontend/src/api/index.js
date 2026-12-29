@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 // Use env var if set, otherwise fall back to the correct production backend
-const RAW_URL = (import.meta.env.VITE_API_URL || 'https://hudi-soft-com.onrender.com/api').trim().replace(/[\r\n\s\t]+/g, '');
+const RAW_URL = (import.meta.env.VITE_API_URL || 'https://ok-teck.onrender.com/api').trim().replace(/[\r\n\s\t]+/g, '');
 
 // Robust normalization: strip any trailing slashes, remove any trailing '/api' segments, and append exactly one '/api'
 let cleanUrl = RAW_URL.replace(/\/+$/, ''); // remove trailing slashes
