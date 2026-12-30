@@ -168,34 +168,34 @@ export default function EquityFinance() {
         equityFinanceAPI.getAccounts()
       ]);
 
-      if (dashRes?.data?.success) setDashboardData(dashRes.data.data);
-      if (accRes?.data?.success) setAccounts(accRes.data.data);
+      if (dashRes?.success) setDashboardData(dashRes.data);
+      if (accRes?.success) setAccounts(Array.isArray(accRes.data) ? accRes.data : []);
 
       // Lazy load tab specific data
       if (activeTab === 'equity') {
         const eqRes = await equityFinanceAPI.getEquity();
-        if (eqRes?.data?.success) setEquityData(eqRes.data.data);
+        if (eqRes?.success) setEquityData(eqRes.data);
       } else if (activeTab === 'pnl') {
         const pnlRes = await equityFinanceAPI.getProfitAndLoss(params);
-        if (pnlRes?.data?.success) setPnlData(pnlRes.data.data);
+        if (pnlRes?.success) setPnlData(pnlRes.data);
       } else if (activeTab === 'balancesheet') {
         const bsRes = await equityFinanceAPI.getBalanceSheet({ asOf: dateFilter.endDate });
-        if (bsRes?.data?.success) setBalanceSheetData(bsRes.data.data);
+        if (bsRes?.success) setBalanceSheetData(bsRes.data);
       } else if (activeTab === 'cashflow') {
         const cfRes = await equityFinanceAPI.getCashFlow(params);
-        if (cfRes?.data?.success) setCashFlowData(cfRes.data.data);
+        if (cfRes?.success) setCashFlowData(cfRes.data);
       } else if (activeTab === 'ledger') {
         const legRes = await equityFinanceAPI.getGeneralLedger(params);
-        if (legRes?.data?.success) setLedgerData(legRes.data.data);
+        if (legRes?.success) setLedgerData(legRes.data);
       } else if (activeTab === 'receivables') {
         const arRes = await equityFinanceAPI.getReceivables();
-        if (arRes?.data?.success) setReceivablesData(arRes.data.data);
+        if (arRes?.success) setReceivablesData(arRes.data);
       } else if (activeTab === 'payables') {
         const apRes = await equityFinanceAPI.getPayables();
-        if (apRes?.data?.success) setPayablesData(apRes.data.data);
+        if (apRes?.success) setPayablesData(apRes.data);
       } else if (activeTab === 'inventory') {
         const invRes = await equityFinanceAPI.getInventoryValuation();
-        if (invRes?.data?.success) setInventoryValData(invRes.data.data);
+        if (invRes?.success) setInventoryValData(invRes.data);
       }
 
     } catch (err) {
@@ -233,14 +233,14 @@ export default function EquityFinance() {
     e.preventDefault();
     try {
       const res = await equityFinanceAPI.recordContribution(capitalForm);
-      if (res?.data?.success) {
-        toast.success(res.data.message || 'Capital contribution recorded');
+      if (res?.success) {
+        toast.success(res.message || 'Capital contribution recorded');
         setShowCapitalModal(false);
         setCapitalForm({ ownerName: user?.name || 'Owner', amount: '', paymentMethod: 'cash', reference: '', description: '' });
-        loadData();
+        loadData(true);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to record contribution');
+      toast.error(err?.message || err?.response?.data?.message || 'Failed to record contribution');
     }
   };
 
@@ -249,14 +249,14 @@ export default function EquityFinance() {
     e.preventDefault();
     try {
       const res = await equityFinanceAPI.recordWithdrawal(withdrawalForm);
-      if (res?.data?.success) {
-        toast.success(res.data.message || 'Owner withdrawal recorded');
+      if (res?.success) {
+        toast.success(res.message || 'Owner withdrawal recorded');
         setShowWithdrawalModal(false);
         setWithdrawalForm({ ownerName: user?.name || 'Owner', amount: '', paymentMethod: 'cash', reference: '', description: '' });
-        loadData();
+        loadData(true);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to record withdrawal');
+      toast.error(err?.message || err?.response?.data?.message || 'Failed to record withdrawal');
     }
   };
 
@@ -265,14 +265,14 @@ export default function EquityFinance() {
     e.preventDefault();
     try {
       const res = await equityFinanceAPI.transferFunds(transferForm);
-      if (res?.data?.success) {
-        toast.success(res.data.message || 'Funds transferred successfully');
+      if (res?.success) {
+        toast.success(res.message || 'Funds transferred successfully');
         setShowTransferModal(false);
         setTransferForm({ fromAccount: '', toAccount: '', amount: '', reference: '', notes: '' });
-        loadData();
+        loadData(true);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Transfer failed');
+      toast.error(err?.message || err?.response?.data?.message || 'Transfer failed');
     }
   };
 
@@ -281,14 +281,14 @@ export default function EquityFinance() {
     e.preventDefault();
     try {
       const res = await equityFinanceAPI.createAccount(accountForm);
-      if (res?.data?.success) {
+      if (res?.success) {
         toast.success('Financial account created');
         setShowAccountModal(false);
         setAccountForm({ name: '', accountNumber: '', accountType: 'asset', subType: 'bank', institutionName: '', accountDetails: '', openingBalance: '0', description: '' });
-        loadData();
+        loadData(true);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to create account');
+      toast.error(err?.message || err?.response?.data?.message || 'Failed to create account');
     }
   };
 
@@ -297,13 +297,13 @@ export default function EquityFinance() {
     e.preventDefault();
     try {
       const res = await equityFinanceAPI.createJournalEntry(journalForm);
-      if (res?.data?.success) {
+      if (res?.success) {
         toast.success('Journal entry recorded');
         setShowJournalModal(false);
-        loadData();
+        loadData(true);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to create journal entry');
+      toast.error(err?.message || err?.response?.data?.message || 'Failed to create journal entry');
     }
   };
 
@@ -470,6 +470,21 @@ export default function EquityFinance() {
           <div className="flex flex-col items-center justify-center py-20">
             <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
             <p className="mt-4 text-xs font-bold text-slate-500">Calculating real-time financial ledger...</p>
+          </div>
+        ) : !dashboardData && activeTab === 'dashboard' ? (
+          <div className="bg-white rounded-2xl border border-red-200 p-10 text-center max-w-lg mx-auto my-12 shadow-xs">
+            <AlertTriangle size={36} className="text-red-500 mx-auto mb-3" />
+            <h3 className="text-base font-black text-slate-900">Unable to load financial overview</h3>
+            <p className="text-xs text-slate-500 mt-1 mb-5">
+              Please check your connection or permissions and try refreshing.
+            </p>
+            <button
+              onClick={handleRefresh}
+              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow"
+            >
+              <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+              Retry Now
+            </button>
           </div>
         ) : (
           <>
@@ -796,7 +811,7 @@ export default function EquityFinance() {
                         <span className="text-xs font-medium text-slate-500">Opening: {fmt(acc.openingBalance)}</span>
                         <div className="text-right">
                           <span className="text-[10px] text-slate-400 uppercase font-bold block">Current Balance</span>
-                          <span className="text-lg font-black text-slate-900">{fmt(acc.balance || acc.openingBalance)}</span>
+                          <span className="text-lg font-black text-slate-900">{fmt(acc.balance ?? acc.openingBalance ?? 0)}</span>
                         </div>
                       </div>
                     </div>

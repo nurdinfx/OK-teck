@@ -119,14 +119,15 @@ export const createExpense = async (req, res) => {
       createdBy: userId
     }], { session });
 
-    // Also record in Finance for unified reporting
+    // Also record in Finance for unified reporting (tagged to prevent double-counting)
     await Finance.create([{
       type: 'expense',
       amount,
       description,
       date: date ? new Date(date) : new Date(),
       branch: branchId,
-      category
+      category,
+      reference: `EXP-${expense[0]._id}`
     }], { session });
 
     await session.commitTransaction();
@@ -196,6 +197,16 @@ export const deleteExpense = async (req, res) => {
         message: 'Expense not found'
       });
     }
+
+    // Clean up mirrored Finance record if it exists
+    await Finance.deleteMany({
+      branch: branchId,
+      type: 'expense',
+      $or: [
+        { reference: `EXP-${expense._id}` },
+        { description: expense.description, amount: expense.amount, reference: { $in: ['', null] } }
+      ]
+    }).catch(() => {});
 
     res.json({
       success: true,

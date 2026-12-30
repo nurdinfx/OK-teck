@@ -12,41 +12,420 @@ import Customer from '../models/Customer.js';
 import CustomerLedger from '../models/CustomerLedger.js';
 import Supplier from '../models/Supplier.js';
 
+const seedingLocks = new Map();
+
+const getBranchObjectId = (req) => {
+  const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
+  return new mongoose.Types.ObjectId(branchId);
+};
+
+const classifyBucket = (method) => {
+  const m = (method || '').toLowerCase().trim();
+  if (['credit', 'pay_later', 'room'].includes(m)) return 'non_cash';
+  if (['card', 'bank'].includes(m)) return 'bank';
+  if (['zaad', 'sahal', 'edahab', 'mycash', 'evc_plus', 'mobile', 'mobile_money', 'qr_payment'].includes(m)) return 'mobile';
+  return 'cash';
+};
+
 /**
- * Seed standard chart of accounts for a branch if not already existing
+ * Filter out Finance expense entries that mirror an Expense document
+ * (created automatically by expenseController.createExpense)
+ */
+const filterManualFinanceExpenses = (financeDocs, expenseDocs) => {
+  const expenseCounts = new Map();
+  expenseDocs.forEach((e) => {
+    const dayKey = new Date(e.date || e.createdAt).toISOString().slice(0, 10);
+    const key = `${Number(e.amount || 0)}|${(e.description || '').trim()}|${dayKey}`;
+    expenseCounts.set(key, (expenseCounts.get(key) || 0) + 1);
+  });
+
+  return financeDocs.filter((f) => {
+    if (f.type !== 'expense') return true;
+    if (f.reference && f.reference.startsWith('EXP-')) return false;
+    if (!f.reference) {
+      const dayKey = new Date(f.date || f.createdAt).toISOString().slice(0, 10);
+      const key = `${Number(f.amount || 0)}|${(f.description || '').trim()}|${dayKey}`;
+      const remaining = expenseCounts.get(key) || 0;
+      if (remaining > 0) {
+        expenseCounts.set(key, remaining - 1);
+        return false;
+      }
+    }
+    return true;
+  });
+};
+
+/**
+ * Seed standard chart of accounts for a branch (race-safe & idempotent)
  */
 export const ensureDefaultAccounts = async (branchId) => {
-  const bId = new mongoose.Types.ObjectId(branchId);
-  const count = await FinancialAccount.countDocuments({ branch: bId });
-  if (count > 0) return;
+  const key = branchId.toString();
+  if (seedingLocks.has(key)) {
+    return seedingLocks.get(key);
+  }
 
-  const defaultAccounts = [
-    // Current Assets
-    { name: 'Cash on Hand / Drawer', accountNumber: '1010', accountType: 'asset', subType: 'cash', description: 'Physical cash at registers', isSystem: true },
-    { name: 'Premier Bank Checking', accountNumber: '1020', accountType: 'asset', subType: 'bank', institutionName: 'Premier Bank', description: 'Primary business checking account', isSystem: true },
-    { name: 'Salaam Bank Account', accountNumber: '1025', accountType: 'asset', subType: 'bank', institutionName: 'Salaam Bank', description: 'Secondary bank account', isSystem: true },
-    { name: 'EVC Plus / Telesom Zaad', accountNumber: '1030', accountType: 'asset', subType: 'mobile_money', institutionName: 'Hormuud / Telesom', description: 'Mobile money receipts & transfers', isSystem: true },
-    { name: 'Accounts Receivable (Customer Debts)', accountNumber: '1100', accountType: 'asset', subType: 'accounts_receivable', description: 'Monies owed by credit customers', isSystem: true },
-    { name: 'Inventory Asset', accountNumber: '1200', accountType: 'asset', subType: 'inventory_asset', description: 'Stock on hand valuation', isSystem: true },
-    { name: 'POS Equipment & Furniture', accountNumber: '1500', accountType: 'asset', subType: 'fixed_asset', description: 'Printers, terminals, kitchen hardware', isSystem: true },
-    
-    // Liabilities
-    { name: 'Accounts Payable (Supplier Debts)', accountNumber: '2010', accountType: 'liability', subType: 'accounts_payable', description: 'Unpaid bills to suppliers', isSystem: true },
-    { name: 'Customer Advance Deposits', accountNumber: '2020', accountType: 'liability', subType: 'short_term_liability', description: 'Prepaid customer credit balances', isSystem: true },
-    { name: 'Bank Loans & Financing', accountNumber: '2500', accountType: 'liability', subType: 'long_term_liability', description: 'Commercial borrowings', isSystem: true },
+  const seedPromise = (async () => {
+    const bId = new mongoose.Types.ObjectId(branchId);
+    const count = await FinancialAccount.countDocuments({ branch: bId });
+    if (count > 0) return;
 
-    // Equity
-    { name: "Owner's Capital Contribution", accountNumber: '3010', accountType: 'equity', subType: 'owner_capital', description: 'Initial & additional investments', isSystem: true },
-    { name: "Owner's Drawings & Withdrawals", accountNumber: '3020', accountType: 'equity', subType: 'owner_drawings', description: 'Funds taken out by business owner', isSystem: true },
-    { name: 'Retained Earnings', accountNumber: '3030', accountType: 'equity', subType: 'retained_earnings', description: 'Accumulated business profits', isSystem: true },
+    const defaultAccounts = [
+      // Current Assets
+      { name: 'Cash on Hand / Drawer', accountNumber: '1010', accountType: 'asset', subType: 'cash', description: 'Physical cash at registers', isSystem: true },
+      { name: 'Premier Bank Checking', accountNumber: '1020', accountType: 'asset', subType: 'bank', institutionName: 'Premier Bank', description: 'Primary business checking account', isSystem: true },
+      { name: 'Salaam Bank Account', accountNumber: '1025', accountType: 'asset', subType: 'bank', institutionName: 'Salaam Bank', description: 'Secondary bank account', isSystem: true },
+      { name: 'EVC Plus / Telesom Zaad', accountNumber: '1030', accountType: 'asset', subType: 'mobile_money', institutionName: 'Hormuud / Telesom', description: 'Mobile money receipts & transfers', isSystem: true },
+      { name: 'Accounts Receivable (Customer Debts)', accountNumber: '1100', accountType: 'asset', subType: 'accounts_receivable', description: 'Monies owed by credit customers', isSystem: true },
+      { name: 'Inventory Asset', accountNumber: '1200', accountType: 'asset', subType: 'inventory_asset', description: 'Stock on hand valuation', isSystem: true },
+      { name: 'POS Equipment & Furniture', accountNumber: '1500', accountType: 'asset', subType: 'fixed_asset', description: 'Printers, terminals, kitchen hardware', isSystem: true },
+      
+      // Liabilities
+      { name: 'Accounts Payable (Supplier Debts)', accountNumber: '2010', accountType: 'liability', subType: 'accounts_payable', description: 'Unpaid bills to suppliers', isSystem: true },
+      { name: 'Customer Advance Deposits', accountNumber: '2020', accountType: 'liability', subType: 'short_term_liability', description: 'Prepaid customer credit balances', isSystem: true },
+      { name: 'Bank Loans & Financing', accountNumber: '2500', accountType: 'liability', subType: 'long_term_liability', description: 'Commercial borrowings', isSystem: true },
 
-    // Revenue & Expense
-    { name: 'POS Sales Revenue', accountNumber: '4010', accountType: 'revenue', subType: 'sales_revenue', description: 'Gross revenue from food & products', isSystem: true },
-    { name: 'Cost of Goods Sold (COGS)', accountNumber: '5010', accountType: 'expense', subType: 'cogs', description: 'Direct acquisition cost of inventory sold', isSystem: true },
-    { name: 'Operating Expenses', accountNumber: '6010', accountType: 'expense', subType: 'operating_expense', description: 'Utilities, salaries, rent, maintenance', isSystem: true }
-  ];
+      // Equity
+      { name: "Owner's Capital Contribution", accountNumber: '3010', accountType: 'equity', subType: 'owner_capital', description: 'Initial & additional investments', isSystem: true },
+      { name: "Owner's Drawings & Withdrawals", accountNumber: '3020', accountType: 'equity', subType: 'owner_drawings', description: 'Funds taken out by business owner', isSystem: true },
+      { name: 'Retained Earnings', accountNumber: '3030', accountType: 'equity', subType: 'retained_earnings', description: 'Accumulated business profits', isSystem: true },
 
-  await FinancialAccount.insertMany(defaultAccounts.map(a => ({ ...a, branch: bId })));
+      // Revenue & Expense
+      { name: 'POS Sales Revenue', accountNumber: '4010', accountType: 'revenue', subType: 'sales_revenue', description: 'Gross revenue from food & products', isSystem: true },
+      { name: 'Cost of Goods Sold (COGS)', accountNumber: '5010', accountType: 'expense', subType: 'cogs', description: 'Direct acquisition cost of inventory sold', isSystem: true },
+      { name: 'Operating Expenses', accountNumber: '6010', accountType: 'expense', subType: 'operating_expense', description: 'Utilities, salaries, rent, maintenance', isSystem: true }
+    ];
+
+    await FinancialAccount.bulkWrite(
+      defaultAccounts.map((acc) => ({
+        updateOne: {
+          filter: { branch: bId, accountNumber: acc.accountNumber },
+          update: { $setOnInsert: { ...acc, branch: bId } },
+          upsert: true
+        }
+      })),
+      { ordered: false }
+    );
+  })();
+
+  seedingLocks.set(key, seedPromise);
+  try {
+    await seedPromise;
+  } finally {
+    seedingLocks.delete(key);
+  }
+};
+
+/**
+ * Compute live liquid account totals (Cash, Bank, Mobile Money) up to optional asOfDate,
+ * combining Orders, Finance (Hotel & manual), Purchases, Expenses, EquityTransactions,
+ * FinancialAccount openingBalances, and JournalEntry account transfers.
+ */
+const computeLiquidSnapshot = async (bId, asOfDate = null) => {
+  const orderMatch = {
+    branch: bId,
+    status: { $ne: 'cancelled' },
+    paymentStatus: { $ne: 'refunded' },
+    $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
+  };
+  const purchaseMatch = { branch: bId, status: { $ne: 'cancelled' }, paymentMethod: { $ne: 'credit' } };
+  const expenseMatch = { branch: bId };
+  const financeMatch = { branch: bId };
+  const equityMatch = { branch: bId };
+  const transferMatch = { branch: bId, source: 'account_transfer' };
+
+  if (asOfDate) {
+    orderMatch.createdAt = { $lte: asOfDate };
+    purchaseMatch.date = { $lte: asOfDate };
+    expenseMatch.date = { $lte: asOfDate };
+    financeMatch.date = { $lte: asOfDate };
+    equityMatch.date = { $lte: asOfDate };
+    transferMatch.date = { $lte: asOfDate };
+  }
+
+  const [
+    orderPmAgg,
+    purchasePmAgg,
+    expenseDocs,
+    financeDocs,
+    equityDocs,
+    accounts,
+    transferJournals
+  ] = await Promise.all([
+    Order.aggregate([
+      { $match: orderMatch },
+      { $group: { _id: '$paymentMethod', total: { $sum: '$finalTotal' } } }
+    ]),
+    Purchase.aggregate([
+      { $match: purchaseMatch },
+      { $group: { _id: '$paymentMethod', total: { $sum: '$grandTotal' } } }
+    ]),
+    Expense.find(expenseMatch).select('amount description date createdAt').lean().catch(() => []),
+    Finance.find(financeMatch).select('type amount description paymentMethod reference date createdAt').lean(),
+    EquityTransaction.find(equityMatch).select('type amount paymentMethod').lean(),
+    FinancialAccount.find({ branch: bId }).lean(),
+    JournalEntry.find(transferMatch).select('lines').lean()
+  ]);
+
+  const buckets = { cash: 0, bank: 0, mobile: 0 };
+
+  // 1. Orders inflow
+  orderPmAgg.forEach((pm) => {
+    const b = classifyBucket(pm._id);
+    if (b !== 'non_cash') buckets[b] += Number(pm.total) || 0;
+  });
+
+  // 2. Finance inflow (Hotel deposits/folio + manual income) & deduplicated manual Finance expenses
+  const dedupedFinance = filterManualFinanceExpenses(financeDocs, expenseDocs);
+  let financeIncomeTotal = 0;
+  let manualFinanceExpenseTotal = 0;
+
+  dedupedFinance.forEach((f) => {
+    const amt = Number(f.amount) || 0;
+    const b = classifyBucket(f.paymentMethod);
+    const target = b === 'non_cash' ? 'cash' : b;
+    if (f.type === 'income') {
+      financeIncomeTotal += amt;
+      buckets[target] += amt;
+    } else if (f.type === 'expense') {
+      manualFinanceExpenseTotal += amt;
+      buckets[target] -= amt;
+    }
+  });
+
+  // 3. Purchases outflow (by payment method)
+  purchasePmAgg.forEach((pm) => {
+    const b = classifyBucket(pm._id);
+    if (b !== 'non_cash') buckets[b] -= Number(pm.total) || 0;
+  });
+
+  // 4. Expenses outflow (cash)
+  const expenseDocsTotal = expenseDocs.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  buckets.cash -= expenseDocsTotal;
+
+  // 5. Equity contributions & withdrawals (by payment method)
+  let totalCapitalContributed = 0;
+  let totalOwnerWithdrawals = 0;
+  equityDocs.forEach((eq) => {
+    const amt = Number(eq.amount) || 0;
+    const b = classifyBucket(eq.paymentMethod);
+    const target = b === 'non_cash' ? 'cash' : b;
+    if (eq.type === 'capital_contribution') {
+      totalCapitalContributed += amt;
+      buckets[target] += amt;
+    } else if (eq.type === 'owner_withdrawal') {
+      totalOwnerWithdrawals += amt;
+      buckets[target] -= amt;
+    }
+  });
+
+  // 6. Account opening balances & inter-account transfer adjustments
+  const accountById = new Map();
+  let fixedAssetCustomBalance = 0;
+  accounts.forEach((a) => {
+    accountById.set(a._id.toString(), a);
+    const open = Number(a.openingBalance) || 0;
+    if (a.subType === 'cash') buckets.cash += open;
+    else if (a.subType === 'bank') buckets.bank += open;
+    else if (a.subType === 'mobile_money') buckets.mobile += open;
+    else if (a.subType === 'fixed_asset') fixedAssetCustomBalance += Number(a.balance || a.openingBalance) || 0;
+  });
+
+  const perAccountTransferDelta = new Map();
+  transferJournals.forEach((je) => {
+    (je.lines || []).forEach((line) => {
+      const accId = line.account ? line.account.toString() : null;
+      const net = (Number(line.debit) || 0) - (Number(line.credit) || 0);
+      if (accId) {
+        perAccountTransferDelta.set(accId, (perAccountTransferDelta.get(accId) || 0) + net);
+        const acc = accountById.get(accId);
+        if (acc?.subType === 'cash') buckets.cash += net;
+        else if (acc?.subType === 'bank') buckets.bank += net;
+        else if (acc?.subType === 'mobile_money') buckets.mobile += net;
+      }
+    });
+  });
+
+  const cashOnHand = Math.max(0, buckets.cash);
+  const bankAccounts = Math.max(0, buckets.bank);
+  const mobileMoney = Math.max(0, buckets.mobile);
+
+  return {
+    cashOnHand,
+    bankAccounts,
+    mobileMoney,
+    totalLiquid: cashOnHand + bankAccounts + mobileMoney,
+    financeIncomeTotal,
+    totalExpensesAllTime: expenseDocsTotal + manualFinanceExpenseTotal,
+    totalCapitalContributed,
+    totalOwnerWithdrawals,
+    netOwnerCapital: totalCapitalContributed - totalOwnerWithdrawals,
+    fixedAssets: 2500 + fixedAssetCustomBalance,
+    accounts,
+    perAccountTransferDelta
+  };
+};
+
+/**
+ * Synthesize balanced double-entry journal rows from Orders, Purchases, Expenses, and Finance
+ * so General Ledger & Audit Trail automatically display cross-module activity.
+ */
+const buildSynthesizedLedgerEntries = async (bId, { startDate, endDate, source, limit = 100 } = {}) => {
+  const mkDateRange = (field) => {
+    if (!startDate && !endDate) return {};
+    const f = {};
+    if (startDate) f.$gte = new Date(startDate);
+    if (endDate) {
+      const end = new Date(endDate);
+      end.setHours(23, 59, 59, 999);
+      f.$lte = end;
+    }
+    return { [field]: f };
+  };
+
+  const wantAll = !source;
+  const [orders, purchases, expenses, finances] = await Promise.all([
+    wantAll || source === 'pos_sale'
+      ? Order.find({
+          branch: bId,
+          status: { $ne: 'cancelled' },
+          paymentStatus: { $ne: 'refunded' },
+          $or: [{ paymentStatus: 'paid' }, { status: 'completed' }],
+          ...mkDateRange('createdAt')
+        }).sort({ createdAt: -1 }).limit(limit).lean()
+      : [],
+    wantAll || source === 'purchase'
+      ? Purchase.find({
+          branch: bId,
+          status: { $ne: 'cancelled' },
+          ...mkDateRange('date')
+        }).populate('supplier', 'name').sort({ date: -1, createdAt: -1 }).limit(limit).lean()
+      : [],
+    wantAll || source === 'expense'
+      ? Expense.find({
+          branch: bId,
+          ...mkDateRange('date')
+        }).sort({ date: -1, createdAt: -1 }).limit(limit).lean().catch(() => [])
+      : [],
+    wantAll || source === 'pos_sale' || source === 'expense'
+      ? Finance.find({
+          branch: bId,
+          ...mkDateRange('date')
+        }).sort({ date: -1, createdAt: -1 }).limit(limit).lean()
+      : []
+  ]);
+
+  const rows = [];
+
+  orders.forEach((o) => {
+    const amt = Number(o.finalTotal) || 0;
+    if (amt <= 0) return;
+    const b = classifyBucket(o.paymentMethod);
+    const debitAcct =
+      b === 'non_cash' ? 'Accounts Receivable (Customer Debts)' :
+      b === 'bank' ? 'Bank Account' :
+      b === 'mobile' ? 'Mobile Money (EVC / ZAAD)' : 'Cash on Hand / Drawer';
+    rows.push({
+      _id: `ord-${o._id}`,
+      entryNumber: `ORD-${o.orderNumber || o._id.toString().slice(-6).toUpperCase()}`,
+      date: o.createdAt,
+      reference: o.orderNumber || '',
+      source: 'pos_sale',
+      description: `POS Sale #${o.orderNumber || o._id.toString().slice(-6)} (${o.paymentMethod || 'cash'})`,
+      lines: [
+        { accountName: debitAcct, accountType: 'asset', debit: amt, credit: 0 },
+        { accountName: 'POS Sales Revenue', accountType: 'revenue', debit: 0, credit: amt }
+      ],
+      totalAmount: amt,
+      isBalanced: true
+    });
+  });
+
+  purchases.forEach((p) => {
+    const amt = Number(p.grandTotal) || 0;
+    if (amt <= 0) return;
+    const isCredit = (p.paymentMethod || '').toLowerCase() === 'credit';
+    const b = classifyBucket(p.paymentMethod);
+    const creditAcct = isCredit
+      ? 'Accounts Payable (Supplier Debts)'
+      : b === 'bank' ? 'Bank Account' : b === 'mobile' ? 'Mobile Money (EVC / ZAAD)' : 'Cash on Hand / Drawer';
+    rows.push({
+      _id: `pur-${p._id}`,
+      entryNumber: `PUR-${p.purchaseNumber || p._id.toString().slice(-6).toUpperCase()}`,
+      date: p.date || p.createdAt,
+      reference: p.purchaseNumber || '',
+      source: 'purchase',
+      description: `Inventory Purchase — ${p.supplier?.name || 'Supplier'} (${p.paymentMethod || 'cash'})`,
+      lines: [
+        { accountName: 'Inventory Asset', accountType: 'asset', debit: amt, credit: 0 },
+        { accountName: creditAcct, accountType: isCredit ? 'liability' : 'asset', debit: 0, credit: amt }
+      ],
+      totalAmount: amt,
+      isBalanced: true
+    });
+  });
+
+  expenses.forEach((e) => {
+    const amt = Number(e.amount) || 0;
+    if (amt <= 0) return;
+    rows.push({
+      _id: `exp-${e._id}`,
+      entryNumber: `EXP-${e._id.toString().slice(-6).toUpperCase()}`,
+      date: e.date || e.createdAt,
+      reference: e.category || 'Expense',
+      source: 'expense',
+      description: `${e.category ? `[${e.category}] ` : ''}${e.description}`,
+      lines: [
+        { accountName: 'Operating Expenses', accountType: 'expense', debit: amt, credit: 0 },
+        { accountName: 'Cash on Hand / Drawer', accountType: 'asset', debit: 0, credit: amt }
+      ],
+      totalAmount: amt,
+      isBalanced: true
+    });
+  });
+
+  const dedupedFinance = filterManualFinanceExpenses(finances, expenses);
+  dedupedFinance.forEach((f) => {
+    const amt = Number(f.amount) || 0;
+    if (amt <= 0) return;
+    const b = classifyBucket(f.paymentMethod);
+    const liquidAcct =
+      b === 'bank' ? 'Bank Account' :
+      b === 'mobile' ? 'Mobile Money (EVC / ZAAD)' : 'Cash on Hand / Drawer';
+
+    if (f.type === 'income' && (wantAll || source === 'pos_sale')) {
+      rows.push({
+        _id: `fin-${f._id}`,
+        entryNumber: f.reference || `INC-${f._id.toString().slice(-6).toUpperCase()}`,
+        date: f.date || f.createdAt,
+        reference: f.reference || '',
+        source: 'pos_sale',
+        description: f.description || `Finance Income (${f.category || 'General'})`,
+        lines: [
+          { accountName: liquidAcct, accountType: 'asset', debit: amt, credit: 0 },
+          { accountName: f.reference?.startsWith('RES-') || f.reference?.startsWith('FOLIO-') ? 'Hotel & Folio Revenue' : 'Other Operating Revenue', accountType: 'revenue', debit: 0, credit: amt }
+        ],
+        totalAmount: amt,
+        isBalanced: true
+      });
+    } else if (f.type === 'expense' && (wantAll || source === 'expense')) {
+      rows.push({
+        _id: `fin-${f._id}`,
+        entryNumber: f.reference || `FIN-${f._id.toString().slice(-6).toUpperCase()}`,
+        date: f.date || f.createdAt,
+        reference: f.reference || '',
+        source: 'expense',
+        description: f.description || `Finance Expense (${f.category || 'General'})`,
+        lines: [
+          { accountName: 'Operating Expenses', accountType: 'expense', debit: amt, credit: 0 },
+          { accountName: liquidAcct, accountType: 'asset', debit: 0, credit: amt }
+        ],
+        totalAmount: amt,
+        isBalanced: true
+      });
+    }
+  });
+
+  return rows;
 };
 
 /**
@@ -117,8 +496,7 @@ export const getReceivableCustomersForBranch = async (bId) => {
  */
 export const getFinancialDashboard = async (req, res) => {
   try {
-    const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
-    const bId = new mongoose.Types.ObjectId(branchId);
+    const bId = getBranchObjectId(req);
     await ensureDefaultAccounts(bId);
 
     const { startDate, endDate } = req.query;
@@ -133,164 +511,129 @@ export const getFinancialDashboard = async (req, res) => {
     const paidOrderFilter = {
       branch: bId,
       createdAt: { $gte: fromDate, $lte: toDate },
+      status: { $ne: 'cancelled' },
+      paymentStatus: { $ne: 'refunded' },
       $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
     };
 
-    // 1. Sales Revenue in Period & All Time
-    const [periodSalesAgg, allTimeSalesAgg] = await Promise.all([
+    // 1. Sales Revenue in Period & All Time (Orders + Hotel/Finance Income)
+    const [
+      periodSalesAgg,
+      allTimeSalesAgg,
+      cogsAgg,
+      periodExpenseDocs,
+      periodFinanceDocs,
+      snapshot,
+      arResult,
+      apAgg,
+      inventoryAgg,
+      recentEquityTx,
+      persistedJournals,
+      synthJournals
+    ] = await Promise.all([
       Order.aggregate([
         { $match: paidOrderFilter },
         { $group: { _id: null, total: { $sum: '$finalTotal' }, count: { $sum: 1 } } }
       ]),
       Order.aggregate([
-        { $match: { branch: bId, $or: [{ paymentStatus: 'paid' }, { status: 'completed' }] } },
+        {
+          $match: {
+            branch: bId,
+            status: { $ne: 'cancelled' },
+            paymentStatus: { $ne: 'refunded' },
+            $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
+          }
+        },
         { $group: { _id: null, total: { $sum: '$finalTotal' } } }
-      ])
-    ]);
-
-    const periodSales = periodSalesAgg[0]?.total || 0;
-    const periodOrdersCount = periodSalesAgg[0]?.count || 0;
-    const allTimeSales = allTimeSalesAgg[0]?.total || 0;
-
-    // 2. Cost of Goods Sold (COGS) in period from order items and product costs
-    const cogsAgg = await Order.aggregate([
-      { $match: paidOrderFilter },
-      { $unwind: '$items' },
-      {
-        $lookup: {
-          from: 'products',
-          localField: 'items.product',
-          foreignField: '_id',
-          as: 'prod'
-        }
-      },
-      {
-        $project: {
-          quantity: '$items.quantity',
-          cost: { $ifNull: [{ $arrayElemAt: ['$prod.cost', 0] }, 0] }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalCogs: { $sum: { $multiply: ['$quantity', '$cost'] } }
-        }
-      }
-    ]);
-    const periodCogs = cogsAgg[0]?.totalCogs || 0;
-
-    // 3. Operating Expenses in period
-    const [expensesAgg, financeExpensesAgg] = await Promise.all([
-      Expense.aggregate([
-        { $match: { branch: bId, date: { $gte: fromDate, $lte: toDate } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
       ]),
-      Finance.aggregate([
-        { $match: { branch: bId, type: 'expense', date: { $gte: fromDate, $lte: toDate } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ])
+      Order.aggregate([
+        { $match: paidOrderFilter },
+        { $unwind: '$items' },
+        {
+          $lookup: {
+            from: 'products',
+            localField: 'items.product',
+            foreignField: '_id',
+            as: 'prod'
+          }
+        },
+        {
+          $project: {
+            quantity: '$items.quantity',
+            cost: { $ifNull: [{ $arrayElemAt: ['$prod.cost', 0] }, 0] }
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            totalCogs: { $sum: { $multiply: ['$quantity', '$cost'] } }
+          }
+        }
+      ]),
+      Expense.find({ branch: bId, date: { $gte: fromDate, $lte: toDate } })
+        .select('amount description date createdAt').lean().catch(() => []),
+      Finance.find({ branch: bId, date: { $gte: fromDate, $lte: toDate } })
+        .select('type amount description reference date createdAt').lean(),
+      computeLiquidSnapshot(bId),
+      getReceivableCustomersForBranch(bId),
+      Purchase.aggregate([
+        { $match: { branch: bId, status: { $ne: 'cancelled' }, paymentMethod: 'credit' } },
+        { $group: { _id: null, total: { $sum: '$grandTotal' }, count: { $sum: 1 } } }
+      ]),
+      Product.aggregate([
+        { $match: { branch: bId, active: { $ne: false } } },
+        {
+          $group: {
+            _id: null,
+            assetValuation: { $sum: { $multiply: ['$stock', '$cost'] } },
+            retailValuation: { $sum: { $multiply: ['$stock', '$price'] } },
+            totalStockUnits: { $sum: '$stock' }
+          }
+        }
+      ]),
+      EquityTransaction.find({ branch: bId }).sort({ date: -1 }).limit(5).lean(),
+      JournalEntry.find({ branch: bId }).sort({ date: -1 }).limit(8).lean(),
+      buildSynthesizedLedgerEntries(bId, { limit: 8 })
     ]);
-    const periodExpenses = (expensesAgg[0]?.total || 0) + (financeExpensesAgg[0]?.total || 0);
 
-    // 4. Gross Profit & Net Profit
+    const dedupedPeriodFinance = filterManualFinanceExpenses(periodFinanceDocs, periodExpenseDocs);
+    const periodFinanceIncome = dedupedPeriodFinance
+      .filter((f) => f.type === 'income')
+      .reduce((s, f) => s + (Number(f.amount) || 0), 0);
+    const periodManualFinanceExpenses = dedupedPeriodFinance
+      .filter((f) => f.type === 'expense')
+      .reduce((s, f) => s + (Number(f.amount) || 0), 0);
+
+    const periodSales = (periodSalesAgg[0]?.total || 0) + periodFinanceIncome;
+    const periodOrdersCount = periodSalesAgg[0]?.count || 0;
+    const allTimeSales = (allTimeSalesAgg[0]?.total || 0) + snapshot.financeIncomeTotal;
+
+    const periodCogs = cogsAgg[0]?.totalCogs || 0;
+    const periodExpenses =
+      periodExpenseDocs.reduce((s, e) => s + (Number(e.amount) || 0), 0) + periodManualFinanceExpenses;
+
     const grossProfit = periodSales - periodCogs;
     const grossProfitMargin = periodSales > 0 ? ((grossProfit / periodSales) * 100).toFixed(1) : '0.0';
     const netProfit = grossProfit - periodExpenses;
     const netProfitMargin = periodSales > 0 ? ((netProfit / periodSales) * 100).toFixed(1) : '0.0';
 
-    // 5. Liquid Accounts (Cash, Bank, Mobile Money) Real-time aggregation
-    const paymentMethodsAgg = await Order.aggregate([
-      { $match: { branch: bId, $or: [{ paymentStatus: 'paid' }, { status: 'completed' }] } },
-      { $group: { _id: '$paymentMethod', total: { $sum: '$finalTotal' } } }
-    ]);
-
-    let cashFromOrders = 0;
-    let bankFromOrders = 0;
-    let mobileFromOrders = 0;
-
-    paymentMethodsAgg.forEach(pm => {
-      const method = (pm._id || '').toLowerCase();
-      if (['cash'].includes(method)) {
-        cashFromOrders += pm.total;
-      } else if (['card', 'bank'].includes(method)) {
-        bankFromOrders += pm.total;
-      } else if (['zaad', 'sahal', 'edahab', 'mycash', 'evc_plus', 'mobile', 'qr_payment'].includes(method)) {
-        mobileFromOrders += pm.total;
-      } else {
-        cashFromOrders += pm.total;
-      }
-    });
-
-    // 6. Owner's Equity Transactions
-    const [contributionsAgg, withdrawalsAgg] = await Promise.all([
-      EquityTransaction.aggregate([
-        { $match: { branch: bId, type: 'capital_contribution' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ]),
-      EquityTransaction.aggregate([
-        { $match: { branch: bId, type: 'owner_withdrawal' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ])
-    ]);
-
-    const totalCapitalContributed = contributionsAgg[0]?.total || 0;
-    const totalOwnerWithdrawals = withdrawalsAgg[0]?.total || 0;
-    const netOwnerCapital = totalCapitalContributed - totalOwnerWithdrawals;
-
-    // 7. Accounts Receivable (Customer Debts) - Synced with CustomerLedger & Customer.creditUsed
-    const { totalReceivables: accountsReceivable, customersWithDebt: arCustList } = await getReceivableCustomersForBranch(bId);
+    const { totalReceivables: accountsReceivable, customersWithDebt: arCustList } = arResult;
     const creditCustomerCount = arCustList.length;
 
-    // 8. Accounts Payable (Unpaid purchases / debts)
-    const apAgg = await Purchase.aggregate([
-      { $match: { branch: bId, paymentMethod: 'credit' } },
-      { $group: { _id: null, total: { $sum: '$grandTotal' }, count: { $sum: 1 } } }
-    ]);
     const accountsPayable = apAgg[0]?.total || 0;
     const unpaidPurchasesCount = apAgg[0]?.count || 0;
 
-    // 9. Inventory Asset Valuation
-    const inventoryAgg = await Product.aggregate([
-      { $match: { branch: bId, active: { $ne: false } } },
-      {
-        $group: {
-          _id: null,
-          assetValuation: { $sum: { $multiply: ['$stock', '$cost'] } },
-          retailValuation: { $sum: { $multiply: ['$stock', '$price'] } },
-          totalStockUnits: { $sum: '$stock' }
-        }
-      }
-    ]);
     const inventoryValuation = inventoryAgg[0]?.assetValuation || 0;
     const inventoryRetailValue = inventoryAgg[0]?.retailValuation || 0;
 
-    // Adjust Cash on hand by purchases & expenses
-    const [allPurchasesAgg, allExpensesAgg] = await Promise.all([
-      Purchase.aggregate([
-        { $match: { branch: bId, paymentMethod: { $ne: 'credit' } } },
-        { $group: { _id: null, total: { $sum: '$grandTotal' } } }
-      ]),
-      Expense.aggregate([
-        { $match: { branch: bId } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ])
-    ]);
-    const totalCashPaidOut = (allPurchasesAgg[0]?.total || 0) + (allExpensesAgg[0]?.total || 0) + totalOwnerWithdrawals;
-    const netCashOnHand = Math.max(0, (cashFromOrders + totalCapitalContributed) - totalCashPaidOut);
-
-    // Total Assets = Cash + Bank + Mobile + AR + Inventory
-    const totalAssets = netCashOnHand + bankFromOrders + mobileFromOrders + accountsReceivable + inventoryValuation;
+    const totalAssets =
+      snapshot.totalLiquid + accountsReceivable + inventoryValuation + snapshot.fixedAssets;
     const totalLiabilities = accountsPayable;
     const totalEquity = totalAssets - totalLiabilities;
 
-    // Recent Transactions
-    const recentEquityTx = await EquityTransaction.find({ branch: bId })
-      .sort({ date: -1 })
-      .limit(5);
-
-    const recentJournalEntries = await JournalEntry.find({ branch: bId })
-      .sort({ date: -1 })
-      .limit(6);
+    const recentJournalEntries = [...persistedJournals, ...synthJournals]
+      .sort((a, b) => new Date(b.date) - new Date(a.date))
+      .slice(0, 8);
 
     res.json({
       success: true,
@@ -310,10 +653,10 @@ export const getFinancialDashboard = async (req, res) => {
           netProfitMargin: `${netProfitMargin}%`
         },
         liquidAccounts: {
-          cashOnHand: netCashOnHand,
-          bankAccounts: bankFromOrders,
-          mobileMoney: mobileFromOrders,
-          totalLiquid: netCashOnHand + bankFromOrders + mobileFromOrders
+          cashOnHand: snapshot.cashOnHand,
+          bankAccounts: snapshot.bankAccounts,
+          mobileMoney: snapshot.mobileMoney,
+          totalLiquid: snapshot.totalLiquid
         },
         receivablesAndPayables: {
           accountsReceivable,
@@ -327,10 +670,10 @@ export const getFinancialDashboard = async (req, res) => {
           unrealizedProfit: inventoryRetailValue - inventoryValuation
         },
         equity: {
-          totalCapitalContributed,
-          totalOwnerWithdrawals,
-          netOwnerCapital,
-          retainedEarnings: Math.max(0, totalEquity - netOwnerCapital),
+          totalCapitalContributed: snapshot.totalCapitalContributed,
+          totalOwnerWithdrawals: snapshot.totalOwnerWithdrawals,
+          netOwnerCapital: snapshot.netOwnerCapital,
+          retainedEarnings: totalEquity - snapshot.netOwnerCapital,
           totalEquity
         },
         balanceSheetSummary: {
@@ -357,96 +700,89 @@ export const getFinancialDashboard = async (req, res) => {
  */
 export const getCashFlowStatement = async (req, res) => {
   try {
-    const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
-    const bId = new mongoose.Types.ObjectId(branchId);
+    const bId = getBranchObjectId(req);
     const { startDate, endDate } = req.query;
 
     const fromDate = startDate ? new Date(startDate) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
     const toDate = endDate ? new Date(endDate) : new Date();
     if (endDate) toDate.setHours(23, 59, 59, 999);
 
-    // 1. Operating Activities
-    // Receipts from customers (Cash/Mobile/Bank Sales)
-    const salesReceiptsAgg = await Order.aggregate([
-      {
-        $match: {
-          branch: bId,
-          createdAt: { $gte: fromDate, $lte: toDate },
-          paymentMethod: { $ne: 'credit' },
-          $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
-        }
-      },
-      { $group: { _id: '$paymentMethod', total: { $sum: '$finalTotal' } } }
-    ]);
-    const cashFromSales = salesReceiptsAgg.reduce((acc, curr) => acc + curr.total, 0);
-
-    // Payments for purchases/inventory
-    const purchasesPaidAgg = await Purchase.aggregate([
-      {
-        $match: {
-          branch: bId,
-          date: { $gte: fromDate, $lte: toDate },
-          paymentMethod: { $ne: 'credit' }
-        }
-      },
-      { $group: { _id: null, total: { $sum: '$grandTotal' } } }
-    ]);
-    const cashPaidPurchases = purchasesPaidAgg[0]?.total || 0;
-
-    // Payments for operating expenses
-    const expensesPaidAgg = await Expense.aggregate([
-      {
-        $match: {
-          branch: bId,
-          date: { $gte: fromDate, $lte: toDate }
-        }
-      },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ]);
-    const cashPaidExpenses = expensesPaidAgg[0]?.total || 0;
-
-    const netOperatingCashFlow = cashFromSales - (cashPaidPurchases + cashPaidExpenses);
-
-    // 2. Investing Activities (Purchase of equipment, asset investments)
-    const netInvestingCashFlow = 0; // standard POS operates equipment as fixed accounts
-
-    // 3. Financing Activities (Owner capital contribution & withdrawals)
-    const [contribPeriod, withPeriod] = await Promise.all([
-      EquityTransaction.aggregate([
+    const [salesReceiptsAgg, purchasesPaidAgg, expensesDocs, financeDocs, contribPeriod, withPeriod] = await Promise.all([
+      Order.aggregate([
         {
           $match: {
             branch: bId,
-            type: 'capital_contribution',
-            date: { $gte: fromDate, $lte: toDate }
+            createdAt: { $gte: fromDate, $lte: toDate },
+            status: { $ne: 'cancelled' },
+            paymentStatus: { $ne: 'refunded' },
+            paymentMethod: { $nin: ['credit', 'pay_later', 'room'] },
+            $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
           }
         },
+        { $group: { _id: '$paymentMethod', total: { $sum: '$finalTotal' } } }
+      ]),
+      Purchase.aggregate([
+        {
+          $match: {
+            branch: bId,
+            status: { $ne: 'cancelled' },
+            date: { $gte: fromDate, $lte: toDate },
+            paymentMethod: { $ne: 'credit' }
+          }
+        },
+        { $group: { _id: null, total: { $sum: '$grandTotal' } } }
+      ]),
+      Expense.find({ branch: bId, date: { $gte: fromDate, $lte: toDate } })
+        .select('amount description date createdAt').lean().catch(() => []),
+      Finance.find({ branch: bId, date: { $gte: fromDate, $lte: toDate } })
+        .select('type amount description reference date createdAt').lean(),
+      EquityTransaction.aggregate([
+        { $match: { branch: bId, type: 'capital_contribution', date: { $gte: fromDate, $lte: toDate } } },
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ]),
       EquityTransaction.aggregate([
-        {
-          $match: {
-            branch: bId,
-            type: 'owner_withdrawal',
-            date: { $gte: fromDate, $lte: toDate }
-          }
-        },
+        { $match: { branch: bId, type: 'owner_withdrawal', date: { $gte: fromDate, $lte: toDate } } },
         { $group: { _id: null, total: { $sum: '$amount' } } }
       ])
     ]);
+
+    const dedupedFinance = filterManualFinanceExpenses(financeDocs, expensesDocs);
+    const cashFromFinanceIncome = dedupedFinance
+      .filter((f) => f.type === 'income')
+      .reduce((s, f) => s + (Number(f.amount) || 0), 0);
+    const cashPaidManualFinance = dedupedFinance
+      .filter((f) => f.type === 'expense')
+      .reduce((s, f) => s + (Number(f.amount) || 0), 0);
+
+    const cashFromSales = salesReceiptsAgg.reduce((acc, curr) => acc + (Number(curr.total) || 0), 0);
+    const cashPaidPurchases = purchasesPaidAgg[0]?.total || 0;
+    const cashPaidExpenses =
+      expensesDocs.reduce((s, e) => s + (Number(e.amount) || 0), 0) + cashPaidManualFinance;
+
+    const netOperatingCashFlow =
+      (cashFromSales + cashFromFinanceIncome) - (cashPaidPurchases + cashPaidExpenses);
+
+    const netInvestingCashFlow = 0;
+
     const capitalReceived = contribPeriod[0]?.total || 0;
     const drawingsPaid = withPeriod[0]?.total || 0;
     const netFinancingCashFlow = capitalReceived - drawingsPaid;
 
     const netChangeInCash = netOperatingCashFlow + netInvestingCashFlow + netFinancingCashFlow;
 
+    const inflows = [
+      { description: 'Cash collected from POS sales & payments', amount: cashFromSales }
+    ];
+    if (cashFromFinanceIncome > 0) {
+      inflows.push({ description: 'Hotel folio, booking deposits & finance income', amount: cashFromFinanceIncome });
+    }
+
     res.json({
       success: true,
       data: {
         period: { startDate: fromDate, endDate: toDate },
         operatingActivities: {
-          inflows: [
-            { description: 'Cash collected from POS sales & payments', amount: cashFromSales }
-          ],
+          inflows,
           outflows: [
             { description: 'Payments for inventory & supplies', amount: -cashPaidPurchases },
             { description: 'Payments for operating expenses & utilities', amount: -cashPaidExpenses }
@@ -487,8 +823,7 @@ export const getCashFlowStatement = async (req, res) => {
  */
 export const getProfitAndLoss = async (req, res) => {
   try {
-    const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
-    const bId = new mongoose.Types.ObjectId(branchId);
+    const bId = getBranchObjectId(req);
     const { startDate, endDate } = req.query;
 
     const fromDate = startDate ? new Date(startDate) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
@@ -498,96 +833,118 @@ export const getProfitAndLoss = async (req, res) => {
     const paidOrderMatch = {
       branch: bId,
       createdAt: { $gte: fromDate, $lte: toDate },
+      status: { $ne: 'cancelled' },
+      paymentStatus: { $ne: 'refunded' },
       $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
     };
 
-    // Revenue breakdown by category
-    const revenueByCategory = await Order.aggregate([
-      { $match: paidOrderMatch },
-      { $unwind: '$items' },
-      {
-        $group: {
-          _id: { $ifNull: ['$items.category', 'General Products'] },
-          revenue: { $sum: '$items.total' },
-          quantity: { $sum: '$items.quantity' }
+    const [revenueByCategory, cogsAgg, expenseDocs, financeDocs] = await Promise.all([
+      Order.aggregate([
+        { $match: paidOrderMatch },
+        { $unwind: '$items' },
+        {
+          $lookup: {
+            from: 'products',
+            localField: 'items.product',
+            foreignField: '_id',
+            as: 'prod'
+          }
+        },
+        {
+          $group: {
+            _id: { $ifNull: [{ $arrayElemAt: ['$prod.category', 0] }, 'General Products'] },
+            revenue: { $sum: '$items.total' },
+            quantity: { $sum: '$items.quantity' }
+          }
+        },
+        { $sort: { revenue: -1 } }
+      ]),
+      Order.aggregate([
+        { $match: paidOrderMatch },
+        { $unwind: '$items' },
+        {
+          $lookup: {
+            from: 'products',
+            localField: 'items.product',
+            foreignField: '_id',
+            as: 'prod'
+          }
+        },
+        {
+          $project: {
+            quantity: '$items.quantity',
+            cost: { $ifNull: [{ $arrayElemAt: ['$prod.cost', 0] }, 0] }
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            totalCogs: { $sum: { $multiply: ['$quantity', '$cost'] } }
+          }
         }
-      },
-      { $sort: { revenue: -1 } }
+      ]),
+      Expense.find({ branch: bId, date: { $gte: fromDate, $lte: toDate } })
+        .select('amount category description date createdAt').lean().catch(() => []),
+      Finance.find({ branch: bId, date: { $gte: fromDate, $lte: toDate } })
+        .select('type amount category description reference date createdAt').lean()
     ]);
 
-    const totalRevenue = revenueByCategory.reduce((sum, item) => sum + item.revenue, 0);
+    const dedupedFinance = filterManualFinanceExpenses(financeDocs, expenseDocs);
 
-    // COGS
-    const cogsAgg = await Order.aggregate([
-      { $match: paidOrderMatch },
-      { $unwind: '$items' },
-      {
-        $lookup: {
-          from: 'products',
-          localField: 'items.product',
-          foreignField: '_id',
-          as: 'prod'
-        }
-      },
-      {
-        $project: {
-          quantity: '$items.quantity',
-          cost: { $ifNull: [{ $arrayElemAt: ['$prod.cost', 0] }, 0] }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalCogs: { $sum: { $multiply: ['$quantity', '$cost'] } }
-        }
-      }
-    ]);
+    // Combine POS product revenue + Hotel/Finance income by category
+    const revBreakdown = revenueByCategory.map(r => ({
+      category: r._id || 'General Products',
+      revenue: Number(r.revenue) || 0,
+      quantity: Number(r.quantity) || 0
+    }));
+
+    const financeIncomeByCat = {};
+    dedupedFinance.filter(f => f.type === 'income').forEach(f => {
+      const cat = f.reference?.startsWith('RES-') || f.reference?.startsWith('FOLIO-')
+        ? 'Hotel & Folio Revenue'
+        : (f.category || 'Other Income');
+      if (!financeIncomeByCat[cat]) financeIncomeByCat[cat] = { revenue: 0, quantity: 0 };
+      financeIncomeByCat[cat].revenue += Number(f.amount) || 0;
+      financeIncomeByCat[cat].quantity += 1;
+    });
+
+    Object.entries(financeIncomeByCat).forEach(([cat, val]) => {
+      revBreakdown.push({ category: cat, revenue: val.revenue, quantity: val.quantity });
+    });
+
+    const totalRevenue = revBreakdown.reduce((sum, item) => sum + item.revenue, 0);
     const totalCogs = cogsAgg[0]?.totalCogs || 0;
     const grossProfit = totalRevenue - totalCogs;
-    const grossMarginPercent = totalRevenue > 0 ? ((grossProfit / totalRevenue) * 100).toFixed(1) : 0;
-
-    // Operating expenses breakdown
-    const [expensesByCategory, financeExpenses] = await Promise.all([
-      Expense.aggregate([
-        { $match: { branch: bId, date: { $gte: fromDate, $lte: toDate } } },
-        { $group: { _id: '$category', total: { $sum: '$amount' } } },
-        { $sort: { total: -1 } }
-      ]),
-      Finance.aggregate([
-        { $match: { branch: bId, type: 'expense', date: { $gte: fromDate, $lte: toDate } } },
-        { $group: { _id: '$category', total: { $sum: '$amount' } } }
-      ])
-    ]);
+    const grossMarginPercent = totalRevenue > 0 ? ((grossProfit / totalRevenue) * 100).toFixed(1) : '0.0';
 
     const expenseMap = {};
-    expensesByCategory.forEach(e => {
-      const cat = e._id || 'Operating Expense';
-      expenseMap[cat] = (expenseMap[cat] || 0) + e.total;
+    expenseDocs.forEach(e => {
+      const cat = e.category || 'Operating Expense';
+      expenseMap[cat] = (expenseMap[cat] || 0) + (Number(e.amount) || 0);
     });
-    financeExpenses.forEach(e => {
-      const cat = e._id || 'General';
-      expenseMap[cat] = (expenseMap[cat] || 0) + e.total;
+    dedupedFinance.filter(f => f.type === 'expense').forEach(e => {
+      const cat = e.category || 'General';
+      expenseMap[cat] = (expenseMap[cat] || 0) + (Number(e.amount) || 0);
     });
 
-    const expensesList = Object.entries(expenseMap).map(([category, amount]) => ({
-      category,
-      amount
-    }));
+    const expensesList = Object.entries(expenseMap)
+      .map(([category, amount]) => ({ category, amount }))
+      .sort((a, b) => b.amount - a.amount);
     const totalExpenses = expensesList.reduce((sum, item) => sum + item.amount, 0);
     const netIncome = grossProfit - totalExpenses;
-    const netProfitMargin = totalRevenue > 0 ? ((netIncome / totalRevenue) * 100).toFixed(1) : 0;
+    const netProfitMargin = totalRevenue > 0 ? ((netIncome / totalRevenue) * 100).toFixed(1) : '0.0';
 
     res.json({
       success: true,
       data: {
         period: { startDate: fromDate, endDate: toDate },
         revenue: {
-          breakdown: revenueByCategory.map(r => ({ category: r._id, revenue: r.revenue, quantity: r.quantity })),
+          breakdown: revBreakdown,
           totalRevenue
         },
         costOfGoodsSold: {
           totalCogs,
-          cogsPercentage: totalRevenue > 0 ? ((totalCogs / totalRevenue) * 100).toFixed(1) : 0
+          cogsPercentage: totalRevenue > 0 ? ((totalCogs / totalRevenue) * 100).toFixed(1) : '0.0'
         },
         grossProfit,
         grossMarginPercent: `${grossMarginPercent}%`,
@@ -611,90 +968,41 @@ export const getProfitAndLoss = async (req, res) => {
  */
 export const getBalanceSheet = async (req, res) => {
   try {
-    const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
-    const bId = new mongoose.Types.ObjectId(branchId);
+    const bId = getBranchObjectId(req);
     const { asOf } = req.query;
     const asOfDate = asOf ? new Date(asOf) : new Date();
     asOfDate.setHours(23, 59, 59, 999);
 
-    // 1. Current Assets: Cash on Hand, Bank, Mobile Money
-    const paidOrders = await Order.aggregate([
-      {
-        $match: {
-          branch: bId,
-          createdAt: { $lte: asOfDate },
-          $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
-        }
-      },
-      { $group: { _id: '$paymentMethod', total: { $sum: '$finalTotal' } } }
-    ]);
-
-    let cashFromSales = 0;
-    let bankFromSales = 0;
-    let mobileFromSales = 0;
-
-    paidOrders.forEach(p => {
-      const m = (p._id || '').toLowerCase();
-      if (m === 'cash') cashFromSales += p.total;
-      else if (['bank', 'card'].includes(m)) bankFromSales += p.total;
-      else if (['zaad', 'sahal', 'edahab', 'mycash', 'evc_plus', 'mobile', 'qr_payment'].includes(m)) mobileFromSales += p.total;
-      else cashFromSales += p.total;
-    });
-
-    // Deduct cash purchases & expenses
-    const [cashPurchases, cashExpenses, withdrawalsAgg, contribAgg] = await Promise.all([
+    const [snapshot, arResult, inventoryAgg, apAgg] = await Promise.all([
+      computeLiquidSnapshot(bId, asOfDate),
+      getReceivableCustomersForBranch(bId),
+      Product.aggregate([
+        { $match: { branch: bId, active: { $ne: false } } },
+        { $group: { _id: null, totalCost: { $sum: { $multiply: ['$stock', '$cost'] } } } }
+      ]),
       Purchase.aggregate([
-        { $match: { branch: bId, date: { $lte: asOfDate }, paymentMethod: { $ne: 'credit' } } },
+        { $match: { branch: bId, status: { $ne: 'cancelled' }, paymentMethod: 'credit', date: { $lte: asOfDate } } },
         { $group: { _id: null, total: { $sum: '$grandTotal' } } }
-      ]),
-      Expense.aggregate([
-        { $match: { branch: bId, date: { $lte: asOfDate } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ]),
-      EquityTransaction.aggregate([
-        { $match: { branch: bId, type: 'owner_withdrawal', date: { $lte: asOfDate } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ]),
-      EquityTransaction.aggregate([
-        { $match: { branch: bId, type: 'capital_contribution', date: { $lte: asOfDate } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
       ])
     ]);
 
-    const totalCapital = contribAgg[0]?.total || 0;
-    const totalWithdrawals = withdrawalsAgg[0]?.total || 0;
-    const totalOut = (cashPurchases[0]?.total || 0) + (cashExpenses[0]?.total || 0) + totalWithdrawals;
-    const netCash = Math.max(0, (cashFromSales + totalCapital) - totalOut);
-
-    // Accounts Receivable - Synced with CustomerLedger
-    const { totalReceivables: accountsReceivable } = await getReceivableCustomersForBranch(bId);
-
-    // Inventory Valuation
-    const inventoryAgg = await Product.aggregate([
-      { $match: { branch: bId, active: { $ne: false } } },
-      { $group: { _id: null, totalCost: { $sum: { $multiply: ['$stock', '$cost'] } } } }
-    ]);
+    const accountsReceivable = arResult.totalReceivables;
     const inventoryAsset = inventoryAgg[0]?.totalCost || 0;
+    const fixedAssets = snapshot.fixedAssets;
 
-    // Fixed Assets (seeded estimate)
-    const fixedAssets = 2500;
-
-    const totalCurrentAssets = netCash + bankFromSales + mobileFromSales + accountsReceivable + inventoryAsset;
+    const totalCurrentAssets =
+      snapshot.cashOnHand + snapshot.bankAccounts + snapshot.mobileMoney + accountsReceivable + inventoryAsset;
     const totalAssets = totalCurrentAssets + fixedAssets;
 
-    // 2. Liabilities
-    const apAgg = await Purchase.aggregate([
-      { $match: { branch: bId, paymentMethod: 'credit', date: { $lte: asOfDate } } },
-      { $group: { _id: null, total: { $sum: '$grandTotal' } } }
-    ]);
     const accountsPayable = apAgg[0]?.total || 0;
     const otherLiabilities = 0;
     const totalLiabilities = accountsPayable + otherLiabilities;
 
-    // 3. Equity
-    const netOwnerCapital = totalCapital - totalWithdrawals;
-    const retainedEarningsAndCurrentProfit = totalAssets - totalLiabilities - netOwnerCapital;
+    const totalCapital = snapshot.totalCapitalContributed;
+    const totalWithdrawals = snapshot.totalOwnerWithdrawals;
+    const netOwnerCapital = snapshot.netOwnerCapital;
     const totalEquity = totalAssets - totalLiabilities;
+    const retainedEarningsAndCurrentProfit = totalEquity - netOwnerCapital;
 
     res.json({
       success: true,
@@ -702,9 +1010,9 @@ export const getBalanceSheet = async (req, res) => {
         asOfDate,
         assets: {
           currentAssets: {
-            cashOnHand: netCash,
-            bankAccounts: bankFromSales,
-            mobileMoney: mobileFromSales,
+            cashOnHand: snapshot.cashOnHand,
+            bankAccounts: snapshot.bankAccounts,
+            mobileMoney: snapshot.mobileMoney,
             accountsReceivable,
             inventoryValuation: inventoryAsset,
             totalCurrentAssets
@@ -750,16 +1058,97 @@ export const getBalanceSheet = async (req, res) => {
  */
 export const getAccounts = async (req, res) => {
   try {
-    const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
-    const bId = new mongoose.Types.ObjectId(branchId);
+    const bId = getBranchObjectId(req);
     await ensureDefaultAccounts(bId);
 
-    const accounts = await FinancialAccount.find({ branch: bId }).sort({ accountNumber: 1 });
+    const [snapshot, arResult, apAgg, inventoryAgg, salesAgg, cogsAgg] = await Promise.all([
+      computeLiquidSnapshot(bId),
+      getReceivableCustomersForBranch(bId),
+      Purchase.aggregate([
+        { $match: { branch: bId, status: { $ne: 'cancelled' }, paymentMethod: 'credit' } },
+        { $group: { _id: null, total: { $sum: '$grandTotal' } } }
+      ]),
+      Product.aggregate([
+        { $match: { branch: bId, active: { $ne: false } } },
+        { $group: { _id: null, totalCost: { $sum: { $multiply: ['$stock', '$cost'] } } } }
+      ]),
+      Order.aggregate([
+        {
+          $match: {
+            branch: bId,
+            status: { $ne: 'cancelled' },
+            paymentStatus: { $ne: 'refunded' },
+            $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
+          }
+        },
+        { $group: { _id: null, total: { $sum: '$finalTotal' } } }
+      ]),
+      Order.aggregate([
+        {
+          $match: {
+            branch: bId,
+            status: { $ne: 'cancelled' },
+            paymentStatus: { $ne: 'refunded' },
+            $or: [{ paymentStatus: 'paid' }, { status: 'completed' }]
+          }
+        },
+        { $unwind: '$items' },
+        { $lookup: { from: 'products', localField: 'items.product', foreignField: '_id', as: 'prod' } },
+        { $project: { quantity: '$items.quantity', cost: { $ifNull: [{ $arrayElemAt: ['$prod.cost', 0] }, 0] } } },
+        { $group: { _id: null, totalCogs: { $sum: { $multiply: ['$quantity', '$cost'] } } } }
+      ])
+    ]);
+
+    const accounts = await FinancialAccount.find({ branch: bId }).sort({ accountNumber: 1 }).lean();
+
+    const inventoryAsset = inventoryAgg[0]?.totalCost || 0;
+    const accountsPayable = apAgg[0]?.total || 0;
+    const allTimeSales = (salesAgg[0]?.total || 0) + snapshot.financeIncomeTotal;
+    const allTimeCogs = cogsAgg[0]?.totalCogs || 0;
+    const totalAssets = snapshot.totalLiquid + arResult.totalReceivables + inventoryAsset + snapshot.fixedAssets;
+    const retainedEarnings = (totalAssets - accountsPayable) - snapshot.netOwnerCapital;
+
+    // Distribute live liquid balances across system primary accounts + per-account transfers/openings
+    const nonPrimaryCashTransfers = accounts
+      .filter(a => a.subType === 'cash' && a.accountNumber !== '1010')
+      .reduce((s, a) => s + (Number(a.openingBalance) || 0) + (snapshot.perAccountTransferDelta.get(a._id.toString()) || 0), 0);
+    const nonPrimaryBankTransfers = accounts
+      .filter(a => a.subType === 'bank' && a.accountNumber !== '1020')
+      .reduce((s, a) => s + (Number(a.openingBalance) || 0) + (snapshot.perAccountTransferDelta.get(a._id.toString()) || 0), 0);
+    const nonPrimaryMobileTransfers = accounts
+      .filter(a => a.subType === 'mobile_money' && a.accountNumber !== '1030')
+      .reduce((s, a) => s + (Number(a.openingBalance) || 0) + (snapshot.perAccountTransferDelta.get(a._id.toString()) || 0), 0);
+
+    const enriched = accounts.map((acc) => {
+      const idStr = acc._id.toString();
+      const xfer = snapshot.perAccountTransferDelta.get(idStr) || 0;
+      let liveBalance = Number(acc.balance ?? acc.openingBalance ?? 0);
+
+      if (acc.accountNumber === '1010') liveBalance = Math.max(0, snapshot.cashOnHand - nonPrimaryCashTransfers);
+      else if (acc.accountNumber === '1020') liveBalance = Math.max(0, snapshot.bankAccounts - nonPrimaryBankTransfers);
+      else if (acc.accountNumber === '1030') liveBalance = Math.max(0, snapshot.mobileMoney - nonPrimaryMobileTransfers);
+      else if (['cash', 'bank', 'mobile_money'].includes(acc.subType)) {
+        liveBalance = (Number(acc.openingBalance) || 0) + xfer;
+      } else if (acc.accountNumber === '1100') liveBalance = arResult.totalReceivables;
+      else if (acc.accountNumber === '1200') liveBalance = inventoryAsset;
+      else if (acc.accountNumber === '1500') liveBalance = snapshot.fixedAssets;
+      else if (acc.accountNumber === '2010') liveBalance = accountsPayable;
+      else if (acc.accountNumber === '3010') liveBalance = snapshot.totalCapitalContributed;
+      else if (acc.accountNumber === '3020') liveBalance = snapshot.totalOwnerWithdrawals;
+      else if (acc.accountNumber === '3030') liveBalance = retainedEarnings;
+      else if (acc.accountNumber === '4010') liveBalance = allTimeSales;
+      else if (acc.accountNumber === '5010') liveBalance = allTimeCogs;
+      else if (acc.accountNumber === '6010') liveBalance = snapshot.totalExpensesAllTime;
+
+      return { ...acc, balance: liveBalance };
+    });
+
     res.json({
       success: true,
-      data: accounts
+      data: enriched
     });
   } catch (error) {
+    console.error('getAccounts error:', error);
     res.status(500).json({ success: false, message: 'Failed to fetch financial accounts' });
   }
 };
@@ -812,9 +1201,17 @@ export const transferFunds = async (req, res) => {
     if (!numAmount || numAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Valid transfer amount is required' });
     }
+    if (!fromAccount || !toAccount) {
+      return res.status(400).json({ success: false, message: 'Source and destination accounts are required' });
+    }
+    if (fromAccount === toAccount) {
+      return res.status(400).json({ success: false, message: 'Source and destination accounts must be different' });
+    }
 
-    const fromAcc = await FinancialAccount.findById(fromAccount);
-    const toAcc = await FinancialAccount.findById(toAccount);
+    const [fromAcc, toAcc] = await Promise.all([
+      FinancialAccount.findOne({ _id: fromAccount, branch: branchId }),
+      FinancialAccount.findOne({ _id: toAccount, branch: branchId })
+    ]);
 
     if (!fromAcc || !toAcc) {
       return res.status(404).json({ success: false, message: 'Source or destination account not found' });
@@ -1063,10 +1460,10 @@ export const recordOwnerWithdrawal = async (req, res) => {
  */
 export const getGeneralLedger = async (req, res) => {
   try {
-    const branchId = req.user?.branch?._id || req.user?.branch?.id || req.user?.branch;
+    const bId = getBranchObjectId(req);
     const { startDate, endDate, source } = req.query;
 
-    const filter = { branch: branchId };
+    const filter = { branch: bId };
     if (source) filter.source = source;
     if (startDate || endDate) {
       filter.date = {};
@@ -1078,12 +1475,17 @@ export const getGeneralLedger = async (req, res) => {
       }
     }
 
-    const entries = await JournalEntry.find(filter)
-      .sort({ date: -1 })
-      .limit(200);
+    const [persistedEntries, synthEntries] = await Promise.all([
+      JournalEntry.find(filter).sort({ date: -1 }).limit(200).lean(),
+      buildSynthesizedLedgerEntries(bId, { startDate, endDate, source, limit: 100 })
+    ]);
+
+    const entries = [...persistedEntries, ...synthEntries]
+      .sort((a, b) => new Date(b.date) - new Date(a.date))
+      .slice(0, 200);
 
     const totalDebits = entries.reduce((sum, e) => sum + (e.totalAmount || 0), 0);
-    const totalCredits = totalDebits; // By double-entry definition
+    const totalCredits = totalDebits;
 
     res.json({
       success: true,
@@ -1098,6 +1500,7 @@ export const getGeneralLedger = async (req, res) => {
       }
     });
   } catch (error) {
+    console.error('getGeneralLedger error:', error);
     res.status(500).json({ success: false, message: 'Failed to fetch general ledger' });
   }
 };
@@ -1235,6 +1638,7 @@ export const getPayables = async (req, res) => {
 
     const creditPurchases = await Purchase.find({
       branch: bId,
+      status: { $ne: 'cancelled' },
       paymentMethod: 'credit'
     }).populate('supplier').sort({ date: -1 });
 
