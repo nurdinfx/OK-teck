@@ -25,6 +25,8 @@ const DEFAULT_ALLOWED_ORIGINS = [
     'https://hudi-soft-com-hms.vercel.app',
     'https://hudi-soft-hm-gargaar.vercel.app',
     'https://daryeel-hms-com.vercel.app',
+    'https://ok-teck.vercel.app',
+    'https://ok-teck-f5vq.vercel.app',
     'https://ok-teck.onrender.com',
     'https://ok-teck-pos-backend.onrender.com',
     'https://hudi-soft-com.onrender.com',
@@ -63,7 +65,7 @@ const ALLOWED_SET = buildAllowedSet();
  *   https://<project>-<hash>-<team>.vercel.app
  * We only allow *.vercel.app URLs that start with our project name.
  */
-const VERCEL_PREVIEW_PATTERN = /^https:\/\/(hudi-soft|hudisoftdatel)[-a-z0-9]*\.vercel\.app$/;
+const VERCEL_PREVIEW_PATTERN = /^https:\/\/(hudi-soft|hudisoftdatel|ok-teck)[-a-z0-9]*\.vercel\.app$/;
 const VERCEL_TEAM_PATTERN = /^https:\/\/hudisoftdatel[-a-z0-9]*-cismaankayse377-5782s-projects\.vercel\.app$/;
 const HUDISOFT_DOMAIN_PATTERN = /^https?:\/\/([a-zA-Z0-9-]+\.)*hudisoft\.online$/;
 

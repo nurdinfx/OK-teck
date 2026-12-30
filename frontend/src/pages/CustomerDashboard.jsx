@@ -110,7 +110,7 @@ const CustomerDashboard = () => {
                         productType="POS_ONLINE"
                         licenses={licenses.filter(l => l.productType === 'POS_ONLINE')}
                         onDownload={() => handleDownload('POS_ONLINE')}
-                        pwaLink="https://pos.hudisoft.online"
+                        pwaLink="https://ok-teck-f5vq.vercel.app"
                     />
                 </div>
             </main>

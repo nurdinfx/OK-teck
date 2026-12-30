@@ -125,7 +125,7 @@ const RequestDemo = () => {
                                     whileHover={{ scale: 1.01 }}
                                     whileTap={{ scale: 0.99 }}
                                     href={formData.systemType === 'POS Online' 
-                                        ? `https://pos.hudisoft.online/#/activate?key=${trialInfo.licenseKey}&fresh=1` 
+                                        ? `https://ok-teck-f5vq.vercel.app/#/activate?key=${trialInfo.licenseKey}&fresh=1` 
                                         : trialInfo.downloadUrl}
                                     target={formData.systemType === 'POS Online' ? "_blank" : "_self"}
                                     rel="noopener noreferrer"
